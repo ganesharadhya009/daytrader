@@ -19,6 +19,7 @@ sys.path[:0] = [str(HERE.parent / "day-trader-skill-nse" / "trader-deals"),
 
 import bhavcopy  # noqa: E402
 import deals  # noqa: E402
+import make_reports  # noqa: E402
 import shortlist  # noqa: E402
 
 CHART_DAYS = 285
@@ -56,7 +57,8 @@ def daily_plan(found, watch):
         level = mine["Break level"] if mine and mine["Side"] == "BUY" else highs.get(symbol)
         plan = dict.fromkeys(["Entry", "SL", "Target 1", "Target 2", "Qty"], "")
         if buy and level and symbol + ".NS" in m15:
-            plan = shortlist.levels("BUY", float(level), m15[symbol + ".NS"], budget)
+            level = make_reports.trigger_level(1, float(level), float(r["Close"]))     # above the close
+            plan = shortlist.levels("BUY", level, m15[symbol + ".NS"], budget)
         out.append({"Symbol": symbol, "Action": "BUY" if buy else "WAIT",
                     "Petalix": mine["Side"] if mine else "-", **plan,
                     **{k: v for k, v in r.items() if k != "Symbol"}})
@@ -149,6 +151,7 @@ def build(session):
     mood = folder / "market.txt"
     data["market"] = mood.read_text(encoding="utf-8") if mood.exists() else ""
     data["daily"] = daily_plan(data["daily"], data["watch"])
+    pd.DataFrame(data["daily"]).to_csv(folder / "daytrader_plan.csv", index=False)     # read by live_board.py
     data["bars"] = price_history({r["Symbol"] for r in data["shortlist"]})
     data["deals"], data["flows"] = institutions()
     blob = json.dumps(data, separators=(",", ":")).replace("<", "\\u003c")

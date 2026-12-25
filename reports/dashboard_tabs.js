@@ -187,6 +187,41 @@ function drawChart(box,sym){
     'Last 10 days: '+(recent.join('; ')||'no pattern or break')+'.'
   ].map(t=>el('li',{textContent:t}))),note('Daily candles, corrected for splits and bonuses. Patterns and lines are found by simple rules and have not been backtested. Enter trades on the 15-minute chart.'));
 }
+// Live: live_board.py rewrites live.js next to this file; reload it every 30 seconds.
+let liveTab='summary';
+const ORDER=['OPEN','TARGET','SL','TOUCHED','CLOSED PAST','WAITING','CLOSED','NO','SKIPPED'];
+const rank=s=>ORDER.findIndex(k=>s.startsWith(k));
+const shade=s=>s.startsWith('TARGET')?'var(--pos)':s.startsWith('SL')?'var(--neg)':s.startsWith('TOUCHED')?'var(--warn)':'';
+function liveRender(box){
+  const L=window.LIVE;
+  if(!L||(L.day!==D.session&&!L.replay)){box.replaceChildren(note('No live data for '+D.session+' yet. On the PC, the live board starts at 09:16 on market days. This tab does not update in a copy opened on your phone.'));return}
+  const rows=L.rows.filter(r=>r.tab===liveTab).map(({tab,...r})=>r).sort((a,b)=>rank(a.Status)-rank(b.Status));
+  const count=k=>rows.filter(r=>r.Status.startsWith(k)).length;
+  const t=linked(rows);
+  t.querySelectorAll('tbody tr').forEach(tr=>{const c=tr.cells[2];c.style.color=shade(c.textContent);c.style.fontWeight='600'});
+  const age=(Date.now()-new Date(L.updated.replace(' ','T')+'+05:30'))/60000;
+  box.replaceChildren(
+    el('p',{className:L.replay||age>5?'warn':'mute',textContent:(L.replay?'REPLAY of '+L.day+', not live. ':'')+
+      'Updated '+L.updated+' IST'+(L.nifty==null?'':' | Nifty 50 '+(L.nifty>0?'+':'')+L.nifty+'%')+
+      (!L.replay&&age>5?' | STALE: the live board has not updated for '+Math.round(age)+' minutes':'')}),
+    el('div',{className:'tiles'},tile('Triggered',rows.filter(r=>r.Signal!=='-').length,'15m close on 1.5x volume'),
+      tile('Targets hit',count('TARGET')),tile('SL hit',count('SL')),tile('Still open',count('OPEN')),
+      tile('Touched, waiting',count('TOUCHED'),'not a signal yet')),
+    card(rows.length+' shares',t));
+}
+function liveLoad(box){
+  const s=document.createElement('script');s.src='live.js?t='+Date.now();
+  s.onload=s.onerror=()=>{s.remove();const q=document.querySelector('main input');liveRender(box);if(q&&q.value)q.oninput()};
+  document.head.append(s);
+}
+views.live=['Live',()=>{
+  const box=el('div',{}),names={summary:'Summary',petalix:'Petalix',daytrader:'Day-trader'};
+  const subs=el('nav',{},...Object.entries(names).map(([k,label])=>el('button',{textContent:label,ariaSelected:k===liveTab,
+    onclick(){liveTab=k;[...subs.children].forEach(b=>b.ariaSelected=b===this);liveRender(box)}})));
+  liveLoad(box);
+  const timer=setInterval(()=>box.isConnected?liveLoad(box):clearInterval(timer),30000);
+  return [subs,filterBox(),note('A signal needs a completed 15-minute close past Entry on 1.5x volume. VWAP, RSI and Nifty are extra checks: weigh them yourself. Stops count before targets. Paper trading only.'),box];
+}];
 views.chart=['Chart',()=>{
   const names=Object.keys(M.s).sort();
   if(!cfg.sym||!M.s[cfg.sym])cfg.sym=(D.shortlist[0]||{}).Symbol||names[0]||'';

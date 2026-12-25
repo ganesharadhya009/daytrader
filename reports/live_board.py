@@ -1,0 +1,185 @@
+"""Keeps reports/<day>/live.js up to date; the dashboard's Live tab reads it.
+
+    python reports/live_board.py                                             # 09:16 to 15:30
+    python reports/live_board.py --replay 2026-12-24 --session 2026-12-28    # one pass on a past day
+
+Prices: NSE cm-market, about every minute. Candles and volume: Yahoo 15m, every 3 minutes.
+It places no orders. Entry rule: the same as the Telegram alerts.
+"""
+import argparse
+import datetime
+import json
+import string
+import time
+from concurrent.futures import ThreadPoolExecutor
+
+import pandas as pd
+
+import daily_telegram as tg
+from live_alerts import VOLUME_X, find_entry, ist_now
+from shortlist import HERE, bhavcopy, nse, to_ist
+from petalix_scanner.data_provider import download_batch
+from petalix_scanner.indicators import rsi
+
+
+def tracked(folder):
+    """(tab, symbol, side, entry level) for everything the morning scan listed."""
+    out = []
+    for tab, name, column in (("summary", "shortlist.csv", "Entry"), ("petalix", "petalix_watchlist.csv", "Break level"),
+                              ("daytrader", "daytrader_plan.csv", "Entry")):
+        path = folder / name
+        if not path.exists():
+            continue
+        for r in pd.read_csv(path).to_dict("records"):
+            if tab == "daytrader" and r.get("Action") != "BUY":
+                continue
+            level = pd.to_numeric(r.get(column), errors="coerce")
+            if level > 0:
+                out.append((tab, r["Symbol"], r.get("Side", "BUY") if tab != "daytrader" else "BUY", float(level)))
+    return out
+
+
+def quotes(symbols):
+    """Last traded price by symbol from NSE. One call returns at most 500, so ask letter by letter."""
+    def one(prefix):
+        try:
+            reply = bhavcopy.mcp_call("cm_get_equity_stocks", url=bhavcopy.LIVE, limit=500, symbolFilter=prefix)
+            return json.loads(reply)["stocks"]
+        except (OSError, ValueError, KeyError):
+            return []
+
+    wanted = set(symbols)
+    letters = sorted({s[0] for s in wanted if s[0] in string.ascii_uppercase + string.digits})
+    with ThreadPoolExecutor(6) as pool:
+        return {r["symbol"]: float(r["lastTradedPrice"]) for part in pool.map(one, letters) for r in part
+                if r["symbol"] in wanted and r.get("series") == "EQ"}
+
+
+def nifty_change():
+    try:
+        reply = bhavcopy.mcp_call("cm_get_index_quote", url=bhavcopy.LIVE, indexName="NIFTY 50")
+        return float(json.loads(reply)["index"]["percChange"])
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def candles(symbols):
+    out = {}
+    for i in range(0, len(symbols), 100):
+        try:
+            out.update(download_batch([nse.yahoo(s) for s in symbols[i:i + 100]], "15m", "5d"))
+        except Exception as exc:          # Yahoo can fail a batch; keep the others
+            print("candles failed:", type(exc).__name__, flush=True)
+    return out
+
+
+def evaluate(symbol, side, level, frame, day, now, price, nifty):
+    """One row of the board: where this share stands against its plan."""
+    way = 1 if side == "BUY" else -1
+    row = {"Symbol": symbol, "Side": side, "Status": "WAITING", "Signal": "-", "Price": price, "Entry": level,
+           "Triggered": "", "Buy/Sell at": "", "SL": "", "Target 1": "", "Target 2": "", "Volume x": "", "Checks": ""}
+    if frame is None:
+        row["Status"] = "NO DATA"
+        return row
+    x = to_ist(frame).dropna(subset=["High", "Low", "Close"])
+    x = x[x.index <= now]
+    today = x[x.index.date == day]
+    if today.empty:
+        return row
+    if price is None:
+        row["Price"] = price = round(float(today["Close"].iloc[-1]), 2)
+    closed = today[today.index + pd.Timedelta(minutes=15) <= now]
+    average = x["Volume"].rolling(20).mean().shift(1)
+    hit = find_entry(frame, {"Symbol": symbol, "Side": side, "Break level": level}, day, now)
+    bar = hit["start"] if hit else closed.index[-1] if len(closed) else None
+    if bar is not None:
+        upto = today[today.index <= bar]
+        volume = float(x["Volume"].loc[bar] / average.loc[bar]) if average.loc[bar] > 0 else 0.0
+        vwap = float((upto[["High", "Low", "Close"]].mean(axis=1) * upto["Volume"]).sum() / (upto["Volume"].sum() or 1))
+        strength = float(rsi(x["Close"].loc[:bar], 14).iloc[-1])
+        marks = [("Volume", volume >= VOLUME_X), ("VWAP", way * (float(upto["Close"].iloc[-1]) - vwap) > 0),
+                 ("RSI", strength < 75 if way == 1 else strength > 25)]
+        if nifty is not None:
+            marks.append(("Nifty", way * nifty >= -0.3))
+        row["Volume x"] = round(volume, 1)
+        row["Checks"] = " ".join(f"{name}{chr(10003) if ok else chr(10007)}" for name, ok in marks)
+    if not hit:
+        furthest = float(today["High"].max() if way == 1 else today["Low"].min())
+        if way * (float(today["Open"].iloc[0]) - level) > 0:
+            row["Status"] = "SKIPPED: opened past entry"
+            return row
+        if (way * (closed["Close"] - level) > 0).any():
+            row["Status"] = "CLOSED PAST, LOW VOLUME"
+        elif way * (furthest - level) > 0 or way * (price - level) > 0:
+            row["Status"] = "TOUCHED: wait for close"
+        if now.strftime("%H:%M") >= "15:00":
+            row["Status"] = "NO TRADE"
+        return row
+    stop, first, second = hit["stop"], hit["target"], hit["target2"]
+    row.update({"Signal": side, "Triggered": hit["time"], "Buy/Sell at": hit["entry"], "SL": stop,
+                "Target 1": first, "Target 2": second})
+    after = today[(today.index > hit["start"]) & (today.index.strftime("%H:%M") < "15:00")]
+    steps = [(float(b["Low"]), float(b["High"])) for _, b in after.iterrows()]
+    if now.strftime("%H:%M") < "15:00":
+        steps.append((price, price))
+    reached = False
+    for low, high in steps:
+        if (low <= stop) if way == 1 else (high >= stop):      # the stop counts first
+            row["Status"] = "TARGET 1 HIT, then SL" if reached else "SL HIT"
+            return row
+        if (high >= second) if way == 1 else (low <= second):
+            row["Status"] = "TARGET 2 HIT"
+            return row
+        if (high >= first) if way == 1 else (low <= first):
+            reached = True
+    over = now.strftime("%H:%M") >= "15:00"
+    row["Status"] = "TARGET 1 HIT" if reached else "CLOSED 15:00" if over else "OPEN"
+    return row
+
+
+def publish(folder, items, frames, prices, day, now, nifty, replay):
+    rows = [{"tab": tab, **evaluate(symbol, side, level, frames.get(nse.yahoo(symbol)), day, now,
+                                    prices.get(symbol), nifty)} for tab, symbol, side, level in items]
+    data = {"day": day.isoformat(), "updated": ist_now().strftime("%Y-%m-%d %H:%M:%S"), "replay": replay,
+            "nifty": nifty, "rows": rows}
+    temp = folder / "live.tmp"
+    temp.write_text("window.LIVE=" + json.dumps(data).replace("NaN", "null") + ";", encoding="utf-8")
+    temp.replace(folder / "live.js")
+    return rows
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--replay", help="YYYY-MM-DD: one pass over that day's candles")
+    ap.add_argument("--session", help="scan folder (default: today)")
+    a = ap.parse_args()
+    tg.stay_awake()
+    day = datetime.date.fromisoformat(a.replay) if a.replay else ist_now().date()
+    if day.weekday() >= 5 or day.isoformat() in nse.NSE_HOLIDAYS:
+        print(f"{day}: market closed")
+        return
+    folder = HERE / (a.session or day.isoformat())
+    items = tracked(folder)
+    if not items:
+        print(f"Nothing to track in {folder}: has the morning scan run?")
+        return
+    symbols = sorted({i[1] for i in items})
+    if a.replay:
+        now = pd.Timestamp(f"{day} 15:00", tz="Asia/Kolkata")
+        rows = publish(folder, items, candles(symbols), {}, day, now, None, True)
+        print(pd.DataFrame(rows).groupby(["tab", "Status"]).size().to_string())
+        return
+    frames, fetched = {}, 0.0
+    while ist_now().strftime("%H:%M") <= "15:30":
+        started = time.time()
+        if started - fetched >= 180:
+            frames.update(candles(symbols))
+            fetched = started
+        now = pd.Timestamp(ist_now(), tz="Asia/Kolkata")
+        prices = quotes(symbols) if now.strftime("%H:%M") >= "09:15" else {}
+        publish(folder, items, frames, prices, day, now, nifty_change(), False)
+        time.sleep(max(5, 60 - (time.time() - started)))
+
+
+if __name__ == "__main__":
+    main()

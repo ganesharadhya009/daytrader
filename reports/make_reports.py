@@ -23,7 +23,7 @@ sys.path[:0] = [str(PETALIX), str(SKILL / "trader-common")]
 import nse  # noqa: E402
 from petalix_scanner.data_provider import fetch_all, load_nse_symbols  # noqa: E402
 from petalix_scanner.indicators import atr, ema  # noqa: E402
-from petalix_scanner.market import round_tick, session_candles, to_ist  # noqa: E402
+from petalix_scanner.market import round_tick, tick_size, session_candles, to_ist  # noqa: E402
 from petalix_scanner.report import write_dashboard  # noqa: E402
 from petalix_scanner.strategy import evaluate_symbol, hourly_series  # noqa: E402
 
@@ -176,6 +176,14 @@ def summarise(trades):
     return pd.DataFrame(rows).sort_values("Net R / trade", ascending=False)
 
 
+def trigger_level(side, level, close):
+    """A BUY triggers above the last close and a SELL below it. NSE's official close can already sit
+    past the last hour's high or low; then the level moves one tick beyond the close."""
+    if side * (level - close) > 0:
+        return level
+    return round_tick(close + side * tick_size(close))
+
+
 def watch_row(symbol, daily, hourly, m15, now):
     """Where a share stands before the session: all five frames, and the level to break."""
     days = naive_days(daily)
@@ -193,7 +201,7 @@ def watch_row(symbol, daily, hourly, m15, now):
     if not (m == w == d == h4 == h1) or m == 0:
         return None
     side = int(m)
-    level = float(hours["High" if side == 1 else "Low"].iloc[-1])
+    level = trigger_level(side, float(hours["High" if side == 1 else "Low"].iloc[-1]), close)
     # Stop 1.5 x the 15m ATR from the level, target the same distance the other way (1R).
     risk = 1.5 * float(atr(to_ist(m15).dropna(subset=["High", "Low", "Close"]), 14).iloc[-1])
     return {"Symbol": symbol, "Side": "BUY" if side == 1 else "SELL", "Close": round(close, 2),
