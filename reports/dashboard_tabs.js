@@ -16,8 +16,8 @@ const r1=x=>Math.round(x*10)/10;
 const pct=(b,i=b.length-1)=>i?r1(100*(b[i].c/b[i-1].c-1)):0;
 const all=fn=>Object.keys(M.s).map(s=>{const b=series(s);return b.length>60?fn(s,b):null}).filter(Boolean);
 function openChart(sym){cfg.sym=sym;keep();history.replaceState(null,'','#chart');show('chart')}
-function linked(data){ // table whose rows open the chart
-  const t=table(data);
+function linked(data,key){ // table whose rows open the chart
+  const t=table(data,key);
   t.querySelectorAll('tbody tr').forEach(tr=>{const s=tr.cells[0].textContent;if(M.s[s]){tr.style.cursor='pointer';tr.title='Open chart';tr.onclick=()=>openChart(s)}});
   return t;
 }
@@ -196,8 +196,11 @@ function liveRender(box){
   const L=window.LIVE;
   if(!L||(L.day!==D.session&&!L.replay)){box.replaceChildren(note('No live data for '+D.session+' yet. On the PC, the live board starts at 09:16 on market days. This tab does not update in a copy opened on your phone.'));return}
   const rows=L.rows.filter(r=>r.tab===liveTab).map(({tab,...r})=>r).sort((a,b)=>rank(a.Status)-rank(b.Status));
-  const count=k=>rows.filter(r=>r.Status.startsWith(k)).length;
-  const t=linked(rows);
+  const is=k=>r=>r.Status.startsWith(k);
+  const tests={Triggered:r=>r.Signal!=='-','Targets hit':is('TARGET'),'SL hit':is('SL'),'Still open':is('OPEN'),
+    'Touched, waiting':is('TOUCHED'),'Opened past entry':is('SKIPPED')};
+  const group='live-'+liveTab,listed=picked(group,rows,tests);
+  const t=linked(listed,group);
   t.querySelectorAll('tbody tr').forEach(tr=>{const c=tr.cells[2];c.style.color=shade(c.textContent);c.style.fontWeight='600';
     if(c.textContent.startsWith('SKIPPED')){tr.style.background='rgba(128,128,128,.28)';tr.style.color='var(--mute)'}});
   const age=(Date.now()-new Date(L.updated.replace(' ','T')+'+05:30'))/60000;
@@ -205,15 +208,16 @@ function liveRender(box){
     el('p',{className:L.replay||age>5?'warn':'mute',textContent:(L.replay?'REPLAY of '+L.day+', not live. ':'')+
       'Updated '+L.updated+' IST'+(L.nifty==null?'':' | Nifty 50 '+(L.nifty>0?'+':'')+L.nifty+'%')+
       (!L.replay&&age>5?' | STALE: the live board has not updated for '+Math.round(age)+' minutes':'')}),
-    el('div',{className:'tiles'},tile('Triggered',rows.filter(r=>r.Signal!=='-').length,'15m close on 1.5x volume'),
-      tile('Targets hit',count('TARGET')),tile('SL hit',count('SL')),tile('Still open',count('OPEN')),
-      tile('Touched, waiting',count('TOUCHED'),'not a signal yet'),
-      tile('Opened past entry',count('SKIPPED'),'grey rows: do not trade')),
-    card(rows.length+' shares',t));
+    el('div',{className:'tiles'},choose(group,'All',rows.length,'every tracked share',()=>liveRender(box)),
+      ...Object.entries(tests).map(([k,test])=>choose(group,k,rows.filter(test).length,
+        {Triggered:'15m close on 1.5x volume','Touched, waiting':'not a signal yet','Opened past entry':'grey rows: do not trade'}[k]||'',()=>liveRender(box)))),
+    card((PICK[group]||'All')+': '+listed.length+' shares',t));
 }
 function liveLoad(box){
   const s=document.createElement('script');s.src='live.js?t='+Date.now();
-  s.onload=s.onerror=()=>{s.remove();const q=document.querySelector('main input');liveRender(box);if(q&&q.value)q.oninput()};
+  s.onload=s.onerror=()=>{s.remove();
+    const a=document.activeElement;if(box.contains(a)&&(a.tagName==='INPUT'||a.tagName==='SELECT'))return;     // do not redraw under the user's hands
+    liveRender(box)};
   document.head.append(s);
 }
 views.live=['Live',()=>{

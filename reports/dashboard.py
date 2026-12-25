@@ -188,7 +188,10 @@ nav button[aria-selected=true]{color:var(--ink);border-color:var(--pos);font-wei
 .pick{border:1px solid var(--line);border-left:4px solid var(--pos);border-radius:8px;padding:10px}.pick.SELL{border-left-color:var(--neg)}
 .scroll{overflow:auto;max-height:440px}table{border-collapse:collapse;width:100%;font-size:13px}
 th,td{padding:6px 9px;border-bottom:1px solid var(--line);text-align:left;white-space:nowrap}
-th{position:sticky;top:0;background:var(--card);cursor:pointer}
+thead{position:sticky;top:0;background:var(--card)}th{cursor:pointer}
+.filters th{padding:3px 4px;cursor:default}.filters input,.filters select{width:100%;min-width:64px;margin:0;padding:3px 6px;font-size:12px;font-weight:400}
+.tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-bottom:8px}.tools input{margin:0}button{font:inherit}.tools button{padding:6px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);cursor:pointer}
+.pickable{cursor:pointer}.pickable.on{border-color:var(--pos);box-shadow:inset 0 0 0 1px var(--pos)}
 canvas{display:block;max-width:100%}.tip{position:absolute;width:176px;white-space:pre-line;pointer-events:none;background:var(--card);border:1px solid var(--mute);border-radius:8px;padding:8px;font-size:12px}.cross{position:absolute;background:var(--mute);opacity:.6;pointer-events:none}[hidden]{display:none!important}select{font:inherit;padding:6px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink)}
 input{font:inherit;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);margin-bottom:12px}
 </style></head><body>
@@ -212,23 +215,91 @@ function bars(items){ // [label, value]; blue to the right of zero, red to the l
     return el('div',{className:'bar',title:label+': '+v},el('span',{textContent:label}),
       el('div',{className:'track'},fill,axis),el('b',{textContent:v}))}));
 }
-function table(data){
+// Every table has a search box, one filter per column and click-to-sort. Its choices are kept by key,
+// so they survive the Live tab's refresh.
+let Q='',seq=0,shown='';
+const TS={},PICK={};
+const num=t=>t.trim()===''?NaN:Number(t);
+function matches(text,want){
+  const op=['>=','<=','>','<','='].find(o=>want.startsWith(o));
+  if(!op)return text.toLowerCase().includes(want.toLowerCase());
+  const a=num(text),b=num(want.slice(op.length));
+  if(Number.isNaN(b))return true;
+  return op==='>='?a>=b:op==='<='?a<=b:op==='>'?a>b:op==='<'?a<b:a===b;
+}
+function compare(a,b){
+  const x=num(a),y=num(b);
+  return !Number.isNaN(x)&&!Number.isNaN(y)?x-y:a.localeCompare(b,undefined,{numeric:true});
+}
+function table(data,key){
   if(!data.length)return el('p',{className:'mute',textContent:'None.'});
   const cols=Object.keys(data[0]),body=el('tbody');
+  const s=TS[key||shown+'|'+(++seq)+'|'+cols.join()]??={q:'',cols:{},sort:null,dir:1,top:0,left:0};
   for(const r of data)body.append(el('tr',{},...cols.map(c=>el('td',{textContent:r[c]??''}))));
-  const head=el('tr',{},...cols.map((c,i)=>el('th',{textContent:c,onclick(){const d=this.d=!this.d;
-    [...body.rows].sort((a,b)=>(d?1:-1)*a.cells[i].textContent.localeCompare(b.cells[i].textContent,undefined,{numeric:true}))
-    .forEach(r=>body.append(r))}})));
-  return el('div',{className:'scroll'},el('table',{},el('thead',{},head),body));
+  const count=el('span',{className:'mute'});
+  function apply(){
+    let n=0;
+    for(const tr of body.rows){
+      const all=tr.textContent.toLowerCase();
+      tr.hidden=!(all.includes(Q.toLowerCase())&&all.includes(s.q.toLowerCase())&&
+        cols.every((c,i)=>!s.cols[c]||(s.cols[c].exact?tr.cells[i].textContent===s.cols[c].v:matches(tr.cells[i].textContent,s.cols[c].v))));
+      if(!tr.hidden)n++;
+    }
+    count.textContent=n+' of '+body.rows.length+' rows';
+  }
+  const titles=cols.map((c,i)=>el('th',{textContent:c,title:'Sort',onclick(){s.dir=s.sort===c?-s.dir:1;s.sort=c;order()}}));
+  function order(){
+    const i=cols.indexOf(s.sort);
+    if(i<0)return;
+    [...body.rows].sort((a,b)=>{const x=a.cells[i].textContent,y=b.cells[i].textContent;
+      return !x||!y?(!x)-(!y):s.dir*compare(x,y)}).forEach(r=>body.append(r));     // blanks stay last
+    titles.forEach((th,n)=>th.textContent=cols[n]+(n===i?(s.dir>0?' \u25b2':' \u25bc'):''));
+  }
+  const filters=cols.map(c=>{
+    const values=[...new Set(data.map(r=>String(r[c]??'')))];
+    let box;
+    if(values.length>1&&values.length<=8&&values.every(v=>Number.isNaN(num(v)))){
+      box=el('select',{ariaLabel:'Filter '+c},el('option',{value:'',textContent:'All'}),
+        ...values.filter(Boolean).map(v=>el('option',{value:v,textContent:v})));
+      box.onchange=()=>{s.cols[c]=box.value?{v:box.value,exact:true}:null;apply()};
+    }else{
+      box=el('input',{ariaLabel:'Filter '+c,placeholder:values.some(v=>!Number.isNaN(num(v)))?'e.g. >2':'filter'});
+      box.oninput=()=>{s.cols[c]=box.value?{v:box.value}:null;apply()};
+    }
+    box.value=s.cols[c]?.v??'';
+    return el('th',{},box);
+  });
+  const search=el('input',{placeholder:'Search this table',ariaLabel:'Search this table',value:s.q,oninput(){s.q=this.value;apply()}});
+  const reset=el('button',{textContent:'Reset filters',onclick(){s.q='';s.cols={};search.value='';
+    filters.forEach(th=>th.firstChild.value='');apply()}});
+  const scroll=el('div',{className:'scroll',onscroll(){s.top=this.scrollTop;s.left=this.scrollLeft}},
+    el('table',{},el('thead',{},el('tr',{},...titles),el('tr',{className:'filters'},...filters)),body));
+  const wrap=el('div',{className:'tbl'},el('div',{className:'tools'},search,reset,count),scroll);
+  wrap.apply=apply;order();apply();
+  setTimeout(()=>{scroll.scrollTop=s.top;scroll.scrollLeft=s.left});
+  return wrap;
 }
-const filterBox=()=>el('input',{placeholder:'Filter by symbol',ariaLabel:'Filter by symbol',oninput(){
-  const q=this.value.toUpperCase();document.querySelectorAll('main tbody tr').forEach(r=>r.hidden=!r.textContent.toUpperCase().includes(q))}});
+const filterBox=()=>el('input',{placeholder:'Filter all tables by symbol',ariaLabel:'Filter all tables by symbol',value:Q,oninput(){
+  Q=this.value;document.querySelectorAll('main .tbl').forEach(w=>w.apply())}});
+// A number tile that chooses what the tables show. 'All' is the default and also clears every filter.
+function choose(group,label,value,note,again){
+  const on=(PICK[group]||'All')===label;
+  const t=tile(label,value,note);
+  t.classList.add('pickable');t.classList.toggle('on',on);t.tabIndex=0;t.role='button';t.ariaPressed=on;
+  t.onclick=()=>{PICK[group]=label;if(label==='All'){Q='';for(const k in TS)delete TS[k]}again()};
+  t.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();t.click()}};
+  return t;
+}
+const picked=(group,rows,tests)=>tests[PICK[group]]?rows.filter(tests[PICK[group]]):rows;
 const net=rs=>rs.map(r=>[r.Rule+' '+r.Target,r['Net R / trade']]);
 const side=s=>D.watch.filter(r=>r.Side===s);
 const best=D.backtest[0];
 
 const views={
  summary:['Summary',()=>{
+  const again=()=>show('summary'),view=PICK.summary||'All';
+  const levels=D.shortlist.map(r=>Object.fromEntries(['Symbol','Side','Entry','SL','Target 1','Target 2','Qty','Score'].map(k=>[k,r[k]])));
+  const listed=view==='Both scanners agree'?D.both:view==='Live paper result'?D.paper:picked('summary',levels,{BUY:r=>r.Side==='BUY',SELL:r=>r.Side==='SELL'});
   const paperR=D.paper.reduce((a,r)=>a+r.result_R,0);
   const picks=el('div',{className:'picks'},...D.shortlist.map(r=>el('div',{className:'pick '+r.Side},
     el('b',{textContent:r.Side+' '+r.Symbol}),el('span',{className:'mute',textContent:'  score '+r.Score}),
@@ -239,9 +310,13 @@ const views={
      'No rule made money after charges in the backtest. The best was '+best.Rule+' '+best.Target+' at '+best['Net R / trade']+
      ' R a trade. Use this to practise and measure, not with real money.'}):'',
    D.market?el('p',{textContent:D.market}):'',
-   el('div',{className:'tiles'},tile('Shares scanned',D.scanned),tile('Shortlisted',D.shortlist.length,'after volume, news, results, deals'),
-     tile('Both scanners agree',D.both.length,'long only'),
-     tile('Live paper result',D.paper.length?paperR.toFixed(2)+' R':'No trades yet',D.paper.length?D.paper.length+' trades':'starts with the first alert')),
+   el('div',{className:'tiles'},choose('summary','All',D.shortlist.length,'shortlisted after volume, news, results, deals',again),
+     choose('summary','BUY',D.shortlist.filter(r=>r.Side==='BUY').length,'shortlisted',again),
+     choose('summary','SELL',D.shortlist.filter(r=>r.Side==='SELL').length,'intraday only',again),
+     choose('summary','Both scanners agree',D.both.length,'long only',again),
+     choose('summary','Live paper result',D.paper.length?paperR.toFixed(2)+' R':'No trades yet',D.paper.length?D.paper.length+' trades':'starts with the first alert',again),
+     tile('Shares scanned',D.scanned)),
+   card(view==='Both scanners agree'?'Both scanners agree':view==='Live paper result'?'Paper trades':'Trade levels',table(listed,'summary-'+view)),
    card('How to enter (15-minute chart)',el('ol',{},...[
        'Skip the share if it opens already past Entry.',
        'Wait for a 15-minute candle to close above Entry (BUY) or below it (SELL). A touch or a wick is not enough.',
@@ -256,29 +331,34 @@ const views={
        .then(()=>b.textContent='Copied').catch(()=>b.textContent='Select the text above to copy')}})),
    card("Today's shortlist",D.shortlist.length?picks:el('p',{textContent:'No share passed the filters.'}),
      el('p',{className:'mute',textContent:'Act only on a completed 15-minute close past the level with 1.5x volume. The score is a checklist and has not been backtested.'})),
-   card('Trade levels',table(D.shortlist.map(r=>Object.fromEntries(
-       ['Symbol','Side','Entry','SL','Target 1','Target 2','Qty','Score'].map(k=>[k,r[k]]))))),
    card('Backtest: average result per trade after charges (R = amount risked)',bars(net(D.backtest)),
      el('p',{className:'mute',textContent:'About 60 days of 15-minute candles. The shortlist filter is not part of this test.'}))];
  }],
  petalix:['Petalix',()=>[filterBox(),
-   el('div',{className:'tiles'},tile('BUY watchlist',side('BUY').length,'all 5 timeframes up'),tile('SELL watchlist',side('SELL').length,'intraday only'),
+   el('div',{className:'tiles'},choose('petalix','All',D.watch.length,'both watchlists',()=>show('petalix')),
+     choose('petalix','BUY watchlist',side('BUY').length,'all 5 timeframes up',()=>show('petalix')),
+     choose('petalix','SELL watchlist',side('SELL').length,'intraday only',()=>show('petalix')),
      ...Object.entries(D.signals).map(([k,v])=>tile(k+' signals',v,'at the last close'))),
    card('Petalix rules after charges (R per trade)',bars(net(D.backtest.filter(r=>r.Rule.startsWith('Petalix'))))),
-   card('BUY watchlist',table(side('BUY'))),card('SELL watchlist',table(side('SELL')))]],
+   PICK.petalix==='SELL watchlist'?'':card('BUY watchlist',table(side('BUY'),'petalix-buy')),
+   PICK.petalix==='BUY watchlist'?'':card('SELL watchlist',table(side('SELL'),'petalix-sell'))]],
  daytrader:['Day-trader',()=>{
    const counts={};for(const r of D.daily)for(const s of r.Setups.split(', '))counts[s]=(counts[s]||0)+1;
    return [filterBox(),
-     el('div',{className:'tiles'},tile('Daily setups',D.daily.length),tile('Also on Petalix BUY',D.both.length)),
+     el('div',{className:'tiles'},choose('day','All',D.daily.length,'daily setups',()=>show('daytrader')),
+       ...[['BUY',r=>r.Action==='BUY'],['WAIT',r=>r.Action==='WAIT'],['Also on Petalix BUY',r=>r.Petalix==='BUY']].map(([k,test])=>
+         choose('day',k,D.daily.filter(test).length,'',()=>show('daytrader')))),
      card('Setups found (number of shares)',bars(Object.entries(counts).sort((a,b)=>b[1]-a[1]))),
      card('Opening-range breakout after charges (R per trade)',bars(net(D.backtest.filter(r=>r.Rule.startsWith('Day'))))),
-     card('Daily scanner results (buy side only)',el('p',{className:'mute',textContent:'BUY: enter only if a 15-minute candle closes above Entry on 1.5x volume. WAIT: oversold, not turned up yet. Petalix SELL means the two scanners disagree, so skip it. These levels have not been backtested.'}),table(D.daily)),card('Agreed with Petalix',table(D.both))];
+     card('Daily scanner results (buy side only)',el('p',{className:'mute',textContent:'BUY: enter only if a 15-minute candle closes above Entry on 1.5x volume. WAIT: oversold, not turned up yet. Petalix SELL means the two scanners disagree, so skip it. These levels have not been backtested.'}),table(picked('day',D.daily,{BUY:r=>r.Action==='BUY',WAIT:r=>r.Action==='WAIT','Also on Petalix BUY':r=>r.Petalix==='BUY'}),'day-setups')),card('Agreed with Petalix',table(D.both,'day-both'))];
  }]};
 
 __TABS__
 const nav=document.querySelector('nav'),main=document.querySelector('main');
 function show(key){
   if(!views[key])key='summary';
+  if(key!==shown){shown=key;Q=''}
+  seq=0;
   for(const b of nav.children)b.ariaSelected=b.dataset.key===key;
   main.replaceChildren(...views[key][1]().filter(Boolean));
 }
