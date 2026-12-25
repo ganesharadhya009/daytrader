@@ -198,7 +198,8 @@ function liveRender(box){
   const rows=L.rows.filter(r=>r.tab===liveTab).map(({tab,...r})=>r).sort((a,b)=>rank(a.Status)-rank(b.Status));
   const count=k=>rows.filter(r=>r.Status.startsWith(k)).length;
   const t=linked(rows);
-  t.querySelectorAll('tbody tr').forEach(tr=>{const c=tr.cells[2];c.style.color=shade(c.textContent);c.style.fontWeight='600'});
+  t.querySelectorAll('tbody tr').forEach(tr=>{const c=tr.cells[2];c.style.color=shade(c.textContent);c.style.fontWeight='600';
+    if(c.textContent.startsWith('SKIPPED')){tr.style.background='rgba(128,128,128,.28)';tr.style.color='var(--mute)'}});
   const age=(Date.now()-new Date(L.updated.replace(' ','T')+'+05:30'))/60000;
   box.replaceChildren(
     el('p',{className:L.replay||age>5?'warn':'mute',textContent:(L.replay?'REPLAY of '+L.day+', not live. ':'')+
@@ -206,7 +207,8 @@ function liveRender(box){
       (!L.replay&&age>5?' | STALE: the live board has not updated for '+Math.round(age)+' minutes':'')}),
     el('div',{className:'tiles'},tile('Triggered',rows.filter(r=>r.Signal!=='-').length,'15m close on 1.5x volume'),
       tile('Targets hit',count('TARGET')),tile('SL hit',count('SL')),tile('Still open',count('OPEN')),
-      tile('Touched, waiting',count('TOUCHED'),'not a signal yet')),
+      tile('Touched, waiting',count('TOUCHED'),'not a signal yet'),
+      tile('Opened past entry',count('SKIPPED'),'grey rows: do not trade')),
     card(rows.length+' shares',t));
 }
 function liveLoad(box){

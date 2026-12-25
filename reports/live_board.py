@@ -39,8 +39,8 @@ def tracked(folder):
     return out
 
 
-def quotes(symbols):
-    """Last traded price by symbol from NSE. One call returns at most 500, so ask letter by letter."""
+def quotes(symbols, day):
+    """(last price, day's opening price) by symbol from NSE. One call returns at most 500, so ask letter by letter."""
     def one(prefix):
         try:
             reply = bhavcopy.mcp_call("cm_get_equity_stocks", url=bhavcopy.LIVE, limit=500, symbolFilter=prefix)
@@ -51,8 +51,10 @@ def quotes(symbols):
     wanted = set(symbols)
     letters = sorted({s[0] for s in wanted if s[0] in string.ascii_uppercase + string.digits})
     with ThreadPoolExecutor(6) as pool:
-        return {r["symbol"]: float(r["lastTradedPrice"]) for part in pool.map(one, letters) for r in part
-                if r["symbol"] in wanted and r.get("series") == "EQ"}
+        return {r["symbol"]: (float(r["lastTradedPrice"]), float(r.get("openPrice") or 0))
+                for part in pool.map(one, letters) for r in part
+                if r["symbol"] in wanted and r.get("series") == "EQ"
+                and str(r.get("latestTimestamp", "")).startswith(day.isoformat())}     # not an earlier day's
 
 
 def nifty_change():
@@ -73,11 +75,14 @@ def candles(symbols):
     return out
 
 
-def evaluate(symbol, side, level, frame, day, now, price, nifty):
+def evaluate(symbol, side, level, frame, day, now, price, nifty, opened=0):
     """One row of the board: where this share stands against its plan."""
     way = 1 if side == "BUY" else -1
-    row = {"Symbol": symbol, "Side": side, "Status": "WAITING", "Signal": "-", "Price": price, "Entry": level,
+    row = {"Symbol": symbol, "Side": side, "Status": "WAITING", "Signal": "-", "Price": price, "Open": opened or "", "Entry": level,
            "Triggered": "", "Buy/Sell at": "", "SL": "", "Target 1": "", "Target 2": "", "Volume x": "", "Checks": ""}
+    if opened and way * (opened - level) > 0:        # known from the first quote, before any candle
+        row["Status"] = "SKIPPED: opened past entry"
+        return row
     if frame is None:
         row["Status"] = "NO DATA"
         return row
@@ -86,6 +91,8 @@ def evaluate(symbol, side, level, frame, day, now, price, nifty):
     today = x[x.index.date == day]
     if today.empty:
         return row
+    if not opened:
+        row["Open"] = round(float(today["Open"].iloc[0]), 2)
     if price is None:
         row["Price"] = price = round(float(today["Close"].iloc[-1]), 2)
     closed = today[today.index + pd.Timedelta(minutes=15) <= now]
@@ -139,7 +146,8 @@ def evaluate(symbol, side, level, frame, day, now, price, nifty):
 
 def publish(folder, items, frames, prices, day, now, nifty, replay):
     rows = [{"tab": tab, **evaluate(symbol, side, level, frames.get(nse.yahoo(symbol)), day, now,
-                                    prices.get(symbol), nifty)} for tab, symbol, side, level in items]
+                                    price=prices.get(symbol, (None, 0))[0], nifty=nifty,
+                                    opened=prices.get(symbol, (None, 0))[1])} for tab, symbol, side, level in items]
     data = {"day": day.isoformat(), "updated": ist_now().strftime("%Y-%m-%d %H:%M:%S"), "replay": replay,
             "nifty": nifty, "rows": rows}
     temp = folder / "live.tmp"
@@ -177,7 +185,7 @@ def main():
             frames.update(candles(symbols))
             fetched = started
         now = pd.Timestamp(ist_now(), tz="Asia/Kolkata")
-        prices = quotes(symbols) if now.strftime("%H:%M") >= "09:15" else {}
+        prices = quotes(symbols, day) if now.strftime("%H:%M") >= "09:15" else {}
         publish(folder, items, frames, prices, day, now, nifty_change(), False)
         time.sleep(max(5, 60 - (time.time() - started)))
 
