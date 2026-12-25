@@ -145,6 +145,7 @@ def publish(folder, items, frames, prices, day, now, nifty, replay):
     temp = folder / "live.tmp"
     temp.write_text("window.LIVE=" + json.dumps(data).replace("NaN", "null") + ";", encoding="utf-8")
     temp.replace(folder / "live.js")
+    (HERE / "live.js").write_bytes((folder / "live.js").read_bytes())     # for the fixed dashboard page
     return rows
 
 

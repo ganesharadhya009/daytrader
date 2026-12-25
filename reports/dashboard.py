@@ -157,7 +157,9 @@ def build(session):
     blob = json.dumps(data, separators=(",", ":")).replace("<", "\\u003c")
     out = folder / "dashboard.html"
     page = PAGE.replace("__TABS__", (HERE / "dashboard_tabs.js").read_text(encoding="utf-8"))
-    out.write_text(page.replace("__SESSION__", session).replace("__DATA__", blob), encoding="utf-8")
+    page = page.replace("__SESSION__", session).replace("__DATA__", blob)
+    out.write_text(page, encoding="utf-8")
+    (HERE / "dashboard.html").write_text(page, encoding="utf-8")     # same address every day, for a bookmark
     return out
 
 
