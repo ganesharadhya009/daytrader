@@ -1,0 +1,20 @@
+# secrets
+reports/telegram.json
+.env
+*.env
+**/trader/config.json
+# environments and caches
+.venv/
+__pycache__/
+*.pyc
+*.pkl
+*.db
+# downloaded data and generated output
+data/
+reports/cache/
+reports/paper/
+reports/20*/
+reports/*.log
+reports/paper_results.csv
+*.log
+*.zip
