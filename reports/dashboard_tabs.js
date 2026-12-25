@@ -236,7 +236,7 @@ views.sectors=['Sectors',()=>{
       tile('Above 20-day EMA',m['Above 20 EMA %']+'%','of the market'),
       ...['UP','FLAT','DOWN'].map(k=>tile('Sectors '+k,S.rows.filter(r=>r.Trend===k).length))),
     note('UP: the middle share gained over 5 days and at least 55% are above their 20-day EMA. DOWN: it fell and no more than 45% are above. Otherwise FLAT. A BUY is marked AVOID when the market or its sector is DOWN, a SELL when either is UP. These rules have not been backtested.'),
-    card('Sector momentum at the last close (NSE industry groups)',table(S.rows,'sectors')),
+    card('Sector momentum: trend at the last close, Today % live (NSE industry groups)',table(S.rows,'sectors')),
     card('NSE sector indices',table(S.indices,'indices'))];
 }];
 views.chart=['Chart',()=>{

@@ -198,6 +198,7 @@ canvas{display:block;max-width:100%}.tip{position:absolute;width:176px;white-spa
 input{font:inherit;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:var(--card);color:var(--ink);margin-bottom:12px}
 </style></head><body>
 <h1>NSE paper-trading dashboard</h1><div class="mute">For __SESSION__ &middot; paper trading only, nothing is bought or sold</div>
+<div id="livebar" class="mute"></div>
 <nav role="tablist"></nav><main></main>
 <script type="application/json" id="data">__DATA__</script>
 <script>
@@ -245,16 +246,43 @@ const sectorOf=sym=>{const name=D.sectors.of[sym]||'Not classified';
   return [name,(D.sectors.rows.find(x=>x.Sector===name)||{}).Trend||'']};
 function withSector(data){
   const first=data[0];
-  if(!D.sectors?.market?.Trend||!(first.Symbol)||'Sector' in first)return data;
+  if(!D.sectors?.market?.Trend)return data;
+  if('Above 20 EMA %' in first)return data.map(r=>{const out={};for(const [k,v] of Object.entries(r)){out[k]=v;if(k==='Trend')out['Today %']=''}return out});
+  if(!(first.Symbol)||'Sector' in first)return data;
   const after=['Status','Side','Action','Symbol'].find(k=>k in first),deal='Buyer' in first;
   return data.map(r=>{
     const [name,trend]=sectorOf(r.Symbol),out={};
     for(const [k,v] of Object.entries(r)){
       out[k]=v;
-      if(k===after)Object.assign(out,deal||!('Side' in r||'Action' in r)?{}:{'Trend check':trendCheck(sideOf(r),trend)},{Sector:name,'Sector trend':trend});
+      if(k===after)Object.assign(out,deal||!('Side' in r||'Action' in r)?{}:{'Trend check':trendCheck(sideOf(r),trend)},{'Now':'','Today %':'',Sector:name,'Sector trend':trend});
     }
     return out;
   });
+}
+function mark(td){
+  const avoid=td.textContent.startsWith('AVOID');
+  td.parentNode.style.opacity=avoid?'.55':'';td.style.fontWeight=avoid?'700':'';td.style.color=avoid?'var(--neg)':'';
+}
+const todayTrend=x=>x<=-0.5?'DOWN':x>=0.5?'UP':'FLAT';
+// Writes the live board's latest figures into the cells, without redrawing the tables.
+function paint(){
+  const L=window.LIVE,bar=document.getElementById('livebar');
+  if(!L||L.replay||L.day!==D.session){bar.textContent=L?.replay?'':'Live prices appear here from 09:16 on market days.';return}
+  const age=(Date.now()-new Date(L.updated.replace(' ','T')+'+05:30'))/60000,signed=x=>(x>0?'+':'')+x+'%';
+  bar.className=age>5?'warn':'mute';
+  bar.textContent='Live prices updated '+L.updated.slice(11)+' IST'+(L.nifty==null?'':' | Nifty 50 '+signed(L.nifty))+
+    (L.market==null?'':' | typical share today '+signed(L.market))+(age>5?' | STALE: not updated for '+Math.round(age)+' minutes':'');
+  const set=(td,v)=>{if(v!=null&&td.textContent!==String(v))td.textContent=v};
+  document.querySelectorAll('td[data-now]').forEach(td=>set(td,L.q?.[td.dataset.now]?.[0]));
+  document.querySelectorAll('td[data-chg]').forEach(td=>set(td,L.q?.[td.dataset.chg]?.[1]));
+  document.querySelectorAll('td[data-sector]').forEach(td=>set(td,L.sectors?.[td.dataset.sector]));
+  document.querySelectorAll('td[data-index]').forEach(td=>set(td,L.indices?.[td.dataset.index]?.[+td.dataset.at]));
+  if(L.market!=null)document.querySelectorAll('td[data-symbol]').forEach(td=>{
+    if(td.dataset.base.startsWith('AVOID'))return;
+    const against=td.dataset.side==='BUY'?'DOWN':'UP',name=sectorOf(td.dataset.symbol)[0];
+    const hits=[['market',L.market],['sector',L.sectors?.[name]??0]].filter(x=>todayTrend(x[1])===against).map(x=>x[0]);
+    set(td,hits.length?'AVOID: '+hits.join(' and ')+' '+against.toLowerCase()+' today':td.dataset.base);mark(td)});
+  document.querySelectorAll('main .tbl').forEach(w=>w.apply());
 }
 function table(data,key){
   if(!data.length)return el('p',{className:'mute',textContent:'None.'});
@@ -263,9 +291,15 @@ function table(data,key){
   const s=TS[key||shown+'|'+(++seq)+'|'+cols.join()]??={q:'',cols:{},sort:null,dir:1,top:0,left:0};
   for(const r of data){
     const tr=el('tr',{},...cols.map(c=>el('td',{textContent:r[c]??''}))),i=cols.indexOf('Trend check');
-    if(i>=0&&String(r['Trend check']).startsWith('AVOID')){tr.style.opacity='.55';tr.cells[i].style.fontWeight='700';tr.cells[i].style.color='var(--neg)'}
+    if(i>=0){tr.cells[i].dataset.base=r['Trend check'];if(!('tab' in r))tr.cells[i].dataset.side=sideOf(r);mark(tr.cells[i])}
+    cols.forEach((c,n)=>{const td=tr.cells[n];
+      if(c==='Now')td.dataset.now=r.Symbol;
+      else if(c==='Today %')r.Symbol?td.dataset.chg=r.Symbol:td.dataset.sector=r.Sector;
+      else if(r.Index&&(c==='Level'||c==='Day %')){td.dataset.index=r.Index;td.dataset.at=c==='Level'?0:1}
+      else if(c==='Trend check'&&td.dataset.side)td.dataset.symbol=r.Symbol});
     body.append(tr);
   }
+  setTimeout(paint);
   const count=el('span',{className:'mute'});
   function apply(){
     let n=0;
@@ -400,6 +434,12 @@ for(const [key,[label]] of Object.entries(views)){
 }
 addEventListener('hashchange',()=>show(location.hash.slice(1)));
 show(location.hash.slice(1));
+function poll(){
+  const s=document.createElement('script');s.src='live.js?t='+Date.now();
+  s.onload=s.onerror=()=>{s.remove();paint()};
+  document.head.append(s);
+}
+poll();setInterval(poll,30000);
 </script></body></html>"""
 
 

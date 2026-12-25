@@ -167,13 +167,32 @@ def add_sector(row, mood, prices):
             "Sector today %": round(statistics.median(peers), 2) if peers else "", **row}
 
 
+def market_now(mood, prices):
+    """Every quote, today's move of each sector and of the market, and NSE's sector indices."""
+    of = mood[0]
+    moves = {}
+    for symbol, quote in prices.items():
+        if symbol in of:
+            moves.setdefault(of[symbol], []).append(quote[2])
+    every = [m for group in moves.values() for m in group]
+    try:
+        reply = json.loads(bhavcopy.mcp_call("cm_get_live_indices", url=bhavcopy.LIVE, group="sectoral"))
+        index = {i["indexName"]: [i["last"], i["percChange"]] for i in reply["indices"]["sectoral"]} if prices else {}
+    except (OSError, ValueError, KeyError):
+        index = {}
+    return {"q": {s: [v[0], v[2]] for s, v in prices.items()},
+            "sectors": {name: round(statistics.median(m), 2) for name, m in moves.items()},
+            "market": round(statistics.median(every), 2) if every else None, "indices": index}
+
+
 def publish(folder, items, frames, prices, day, now, nifty, replay, mood):
     rows = [{"tab": tab, **evaluate(symbol, side, level, frames.get(nse.yahoo(symbol)), day, now,
                                     price=prices.get(symbol, (None, 0))[0], nifty=nifty,
                                     opened=prices.get(symbol, (None, 0))[1])} for tab, symbol, side, level in items]
     rows = [{"tab": r["tab"], **add_sector({k: v for k, v in r.items() if k != "tab"}, mood, prices)} for r in rows]
     data = {"day": day.isoformat(), "updated": ist_now().strftime("%Y-%m-%d %H:%M:%S"), "replay": replay,
-            "nifty": nifty, "rows": rows}
+            "nifty": nifty, "rows": rows,
+            **market_now(mood, {} if replay else prices)}
     temp = folder / "live.tmp"
     temp.write_text("window.LIVE=" + json.dumps(data).replace("NaN", "null") + ";", encoding="utf-8")
     temp.replace(folder / "live.js")
@@ -199,7 +218,9 @@ def main():
     symbols = sorted({i[1] for i in items})
     of = sectors.industry()
     mood = (of, *sectors.momentum(of))
-    watched = sorted(set(symbols) | set(of))       # sector peers, for today's sector move
+    files = sorted(bhavcopy.FOLDER.glob("*.csv"))     # every share, so all dashboard tables can show today's price
+    listed = pd.read_csv(files[-1], skipinitialspace=True, usecols=["SYMBOL", "SERIES"]) if files else None
+    watched = sorted(set(symbols) | set(of) | (set(listed.SYMBOL[listed.SERIES == "EQ"]) if files else set()))
     if a.replay:
         now = pd.Timestamp(f"{day} 15:00", tz="Asia/Kolkata")
         rows = publish(folder, items, candles(symbols), {}, day, now, None, True, mood)
@@ -208,12 +229,15 @@ def main():
     frames, fetched = {}, 0.0
     while ist_now().strftime("%H:%M") <= "15:30":
         started = time.time()
-        if started - fetched >= 180:
-            frames.update(candles(symbols))
-            fetched = started
-        now = pd.Timestamp(ist_now(), tz="Asia/Kolkata")
-        prices = quotes(watched, day) if now.strftime("%H:%M") >= "09:15" else {}
-        publish(folder, items, frames, prices, day, now, nifty_change(), False, mood)
+        try:
+            if started - fetched >= 180:
+                frames.update(candles(symbols))
+                fetched = started
+            now = pd.Timestamp(ist_now(), tz="Asia/Kolkata")
+            prices = quotes(watched, day) if now.strftime("%H:%M") >= "09:15" else {}
+            publish(folder, items, frames, prices, day, now, nifty_change(), False, mood)
+        except Exception as exc:          # one bad pass must not stop the board for the day
+            print("pass failed:", type(exc).__name__, exc, flush=True)
         time.sleep(max(5, 60 - (time.time() - started)))
 
 
