@@ -228,6 +228,17 @@ views.live=['Live',()=>{
   const timer=setInterval(()=>box.isConnected?liveLoad(box):clearInterval(timer),30000);
   return [subs,filterBox(),note('A signal needs a completed 15-minute close past Entry on 1.5x volume. VWAP, RSI and Nifty are extra checks: weigh them yourself. Stops count before targets. Paper trading only.'),box];
 }];
+views.sectors=['Sectors',()=>{
+  const S=D.sectors||{},m=S.market||{};
+  if(!m.Trend)return [note('Sector data was not available when this page was built.')];
+  return [filterBox(),
+    el('div',{className:'tiles'},tile('Market momentum',m.Trend,m.Shares+' shares'),tile('Middle share, 5 days',m['5 days %']+'%','20 days '+m['20 days %']+'%'),
+      tile('Above 20-day EMA',m['Above 20 EMA %']+'%','of the market'),
+      ...['UP','FLAT','DOWN'].map(k=>tile('Sectors '+k,S.rows.filter(r=>r.Trend===k).length))),
+    note('UP: the middle share gained over 5 days and at least 55% are above their 20-day EMA. DOWN: it fell and no more than 45% are above. Otherwise FLAT. A BUY is marked AVOID when the market or its sector is DOWN, a SELL when either is UP. These rules have not been backtested.'),
+    card('Sector momentum at the last close (NSE industry groups)',table(S.rows,'sectors')),
+    card('NSE sector indices',table(S.indices,'indices'))];
+}];
 views.chart=['Chart',()=>{
   const names=Object.keys(M.s).sort();
   if(!cfg.sym||!M.s[cfg.sym])cfg.sym=(D.shortlist[0]||{}).Symbol||names[0]||'';

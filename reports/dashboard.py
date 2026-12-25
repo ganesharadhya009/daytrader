@@ -20,6 +20,7 @@ sys.path[:0] = [str(HERE.parent / "day-trader-skill-nse" / "trader-deals"),
 import bhavcopy  # noqa: E402
 import deals  # noqa: E402
 import make_reports  # noqa: E402
+import sectors  # noqa: E402
 import shortlist  # noqa: E402
 
 CHART_DAYS = 285
@@ -154,6 +155,7 @@ def build(session):
     pd.DataFrame(data["daily"]).to_csv(folder / "daytrader_plan.csv", index=False)     # read by live_board.py
     data["bars"] = price_history({r["Symbol"] for r in data["shortlist"]})
     data["deals"], data["flows"] = institutions()
+    data["sectors"] = sectors.report()
     blob = json.dumps(data, separators=(",", ":")).replace("<", "\\u003c")
     out = folder / "dashboard.html"
     page = PAGE.replace("__TABS__", (HERE / "dashboard_tabs.js").read_text(encoding="utf-8"))
@@ -231,11 +233,39 @@ function compare(a,b){
   const x=num(a),y=num(b);
   return !Number.isNaN(x)&&!Number.isNaN(y)?x-y:a.localeCompare(b,undefined,{numeric:true});
 }
+// Adds sector, its momentum and whether a BUY or SELL goes against the market or sector.
+function trendCheck(side,sector){
+  const market=D.sectors.market.Trend,against=side==='BUY'?'DOWN':'UP',along=side==='BUY'?'UP':'DOWN';
+  if(side!=='BUY'&&side!=='SELL')return '-';
+  const hits=[['market',market],['sector',sector]].filter(x=>x[1]===against).map(x=>x[0]);
+  return hits.length?'AVOID: '+hits.join(' and ')+' '+against.toLowerCase():market===along||sector===along?'With trend':'Neutral';
+}
+const sideOf=r=>r.Side||(r.Action==='BUY'?'BUY':'');
+const sectorOf=sym=>{const name=D.sectors.of[sym]||'Not classified';
+  return [name,(D.sectors.rows.find(x=>x.Sector===name)||{}).Trend||'']};
+function withSector(data){
+  const first=data[0];
+  if(!D.sectors?.market?.Trend||!(first.Symbol)||'Sector' in first)return data;
+  const after=['Status','Side','Action','Symbol'].find(k=>k in first),deal='Buyer' in first;
+  return data.map(r=>{
+    const [name,trend]=sectorOf(r.Symbol),out={};
+    for(const [k,v] of Object.entries(r)){
+      out[k]=v;
+      if(k===after)Object.assign(out,deal||!('Side' in r||'Action' in r)?{}:{'Trend check':trendCheck(sideOf(r),trend)},{Sector:name,'Sector trend':trend});
+    }
+    return out;
+  });
+}
 function table(data,key){
   if(!data.length)return el('p',{className:'mute',textContent:'None.'});
+  data=withSector(data);
   const cols=Object.keys(data[0]),body=el('tbody');
   const s=TS[key||shown+'|'+(++seq)+'|'+cols.join()]??={q:'',cols:{},sort:null,dir:1,top:0,left:0};
-  for(const r of data)body.append(el('tr',{},...cols.map(c=>el('td',{textContent:r[c]??''}))));
+  for(const r of data){
+    const tr=el('tr',{},...cols.map(c=>el('td',{textContent:r[c]??''}))),i=cols.indexOf('Trend check');
+    if(i>=0&&String(r['Trend check']).startsWith('AVOID')){tr.style.opacity='.55';tr.cells[i].style.fontWeight='700';tr.cells[i].style.color='var(--neg)'}
+    body.append(tr);
+  }
   const count=el('span',{className:'mute'});
   function apply(){
     let n=0;
@@ -305,7 +335,8 @@ const views={
     el('b',{textContent:r.Side+' '+r.Symbol}),el('span',{className:'mute',textContent:'  score '+r.Score}),
     el('div',{textContent:'Entry '+(r.Side==='BUY'?'above ':'below ')+r.Entry+'  (last '+r.Close+')'}),
     el('div',{textContent:'SL '+r.SL+' | T1 '+r['Target 1']+' | T2 '+r['Target 2']+' | qty '+r.Qty}),
-    el('div',{className:'mute',textContent:r.Why}))));
+    el('div',{className:'mute',textContent:r.Why}),
+    ...(D.sectors.market.Trend?[el('b',{textContent:sectorOf(r.Symbol).filter(Boolean).join(' ')+' | '+trendCheck(r.Side,sectorOf(r.Symbol)[1])})]:[]))));
   return [best&&best['Net R / trade']<=0?el('div',{className:'warn',textContent:
      'No rule made money after charges in the backtest. The best was '+best.Rule+' '+best.Target+' at '+best['Net R / trade']+
      ' R a trade. Use this to practise and measure, not with real money.'}):'',
@@ -315,7 +346,8 @@ const views={
      choose('summary','SELL',D.shortlist.filter(r=>r.Side==='SELL').length,'intraday only',again),
      choose('summary','Both scanners agree',D.both.length,'long only',again),
      choose('summary','Live paper result',D.paper.length?paperR.toFixed(2)+' R':'No trades yet',D.paper.length?D.paper.length+' trades':'starts with the first alert',again),
-     tile('Shares scanned',D.scanned)),
+     tile('Shares scanned',D.scanned),
+     ...(D.sectors.market.Trend?[tile('Market momentum',D.sectors.market.Trend,'5 days '+D.sectors.market['5 days %']+'%, '+D.sectors.market['Above 20 EMA %']+'% above 20 EMA')]:[])),
    card(view==='Both scanners agree'?'Both scanners agree':view==='Live paper result'?'Paper trades':'Trade levels',table(listed,'summary-'+view)),
    card('How to enter (15-minute chart)',el('ol',{},...[
        'Skip the share if it opens already past Entry.',

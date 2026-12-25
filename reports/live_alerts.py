@@ -18,6 +18,7 @@ import pandas as pd
 
 import bhavcopy
 import daily_telegram as tg
+import sectors
 import shortlist
 from shortlist import HERE, PAPER, SKILL, nse
 
@@ -158,6 +159,8 @@ def main():
         return 1
     rows = pd.read_csv(path).to_dict("records")
     hits = {}
+    of = sectors.industry()
+    market, groups = sectors.momentum(of)
     while True:
         now = pd.Timestamp(f"{day} 15:00" if a.replay else ist_now(), tz="Asia/Kolkata")
         data = fetch([r["Symbol"] for r in rows])
@@ -174,6 +177,7 @@ def main():
             say(f"{hit['side']} {hit['symbol']} at {hit['time']}: closed past {row['Break level']} on "
                 f"{hit['volume_x']}x volume\nentry {hit['entry']} | stop {hit['stop']} | target 1 {hit['target']} | target 2 {hit['target2']}\n"
                 f"{'' if a.replay else nifty(hit['side']) + chr(10)}"
+                f"{sectors.note(hit['symbol'], hit['side'], of, market, groups)}\n"
                 f"{pipeline(hit, day)}\nWhy listed: {row['Why']}{late}")
         if a.replay or now.strftime("%H:%M") >= "15:00":
             break

@@ -24,6 +24,7 @@ import requests
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "day-trader-skill-nse" / "trader-common"))
 import nse  # noqa: E402
+import sectors  # noqa: E402
 
 CONFIG = HERE / "telegram.json"
 
@@ -70,13 +71,19 @@ def message(folder, day):
         lines.append(mood.read_text(encoding="utf-8"))
     if picks.empty:
         return lines[0] + "\nNo shares pass the filters today."
+    of = sectors.industry()
+    market, groups = sectors.momentum(of)
+    if market:
+        lines.append(f"Market momentum: {market['Trend']} (5 days {market['5 days %']:+}%, {market['Above 20 EMA %']}% above 20 EMA). "
+                     "Skip any share marked AVOID.")
     for side, title in (("BUY", "BUY above the level"), ("SELL", "SELL (intraday) below the level")):
         lines += ["", title]
         rows = picks[picks.Side == side].to_dict("records")
         for r in rows:
             lines.append(f"{r['Symbol']} [{r['Score']}] (last {r['Close']})\n"
                          f"   Entry {r['Entry']} | SL {r['SL']} | T1 {r['Target 1']} | T2 {r['Target 2']} | "
-                         f"qty {r['Qty']}\n   {r['Why']}")
+                         f"qty {r['Qty']}\n   {r['Why']}\n   "
+                         f"{sectors.note(r['Symbol'], side, of, market, groups)}")
         if not rows:
             lines.append("none")
     lines += ["", "HOW TO ENTER (15-minute chart)",

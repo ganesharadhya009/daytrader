@@ -9,6 +9,7 @@ It places no orders. Entry rule: the same as the Telegram alerts.
 import argparse
 import datetime
 import json
+import statistics
 import string
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -16,6 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pandas as pd
 
 import daily_telegram as tg
+import sectors
 from live_alerts import VOLUME_X, find_entry, ist_now
 from shortlist import HERE, bhavcopy, nse, to_ist
 from petalix_scanner.data_provider import download_batch
@@ -51,7 +53,7 @@ def quotes(symbols, day):
     wanted = set(symbols)
     letters = sorted({s[0] for s in wanted if s[0] in string.ascii_uppercase + string.digits})
     with ThreadPoolExecutor(6) as pool:
-        return {r["symbol"]: (float(r["lastTradedPrice"]), float(r.get("openPrice") or 0))
+        return {r["symbol"]: (float(r["lastTradedPrice"]), float(r.get("openPrice") or 0), float(r.get("perChange") or 0))
                 for part in pool.map(one, letters) for r in part
                 if r["symbol"] in wanted and r.get("series") == "EQ"
                 and str(r.get("latestTimestamp", "")).startswith(day.isoformat())}     # not an earlier day's
@@ -144,10 +146,32 @@ def evaluate(symbol, side, level, frame, day, now, price, nifty, opened=0):
     return row
 
 
-def publish(folder, items, frames, prices, day, now, nifty, replay):
+def today_trend(changes):
+    middle = statistics.median(changes) if changes else 0.0
+    return "DOWN" if middle <= -0.5 else "UP" if middle >= 0.5 else "FLAT"
+
+
+def add_sector(row, mood, prices):
+    """Sector, its momentum (last close and today) and whether the trade goes against either."""
+    of, market, groups = mood
+    name = of.get(row["Symbol"], sectors.NONE)
+    own = groups.get(name, {}).get("Trend", "")
+    peers = [v[2] for s, v in prices.items() if of.get(s) == name]
+    check = sectors.verdict(row["Side"], market.get("Trend"), own)
+    if not check.startswith("AVOID"):
+        now = sectors.verdict(row["Side"], today_trend([v[2] for s, v in prices.items() if s in of]),
+                              today_trend(peers), " today")
+        check = now if now.startswith("AVOID") else check
+    first = {k: row[k] for k in ("Symbol", "Side", "Status")}
+    return {**first, "Trend check": check, "Sector": name, "Sector trend": own,
+            "Sector today %": round(statistics.median(peers), 2) if peers else "", **row}
+
+
+def publish(folder, items, frames, prices, day, now, nifty, replay, mood):
     rows = [{"tab": tab, **evaluate(symbol, side, level, frames.get(nse.yahoo(symbol)), day, now,
                                     price=prices.get(symbol, (None, 0))[0], nifty=nifty,
                                     opened=prices.get(symbol, (None, 0))[1])} for tab, symbol, side, level in items]
+    rows = [{"tab": r["tab"], **add_sector({k: v for k, v in r.items() if k != "tab"}, mood, prices)} for r in rows]
     data = {"day": day.isoformat(), "updated": ist_now().strftime("%Y-%m-%d %H:%M:%S"), "replay": replay,
             "nifty": nifty, "rows": rows}
     temp = folder / "live.tmp"
@@ -173,9 +197,12 @@ def main():
         print(f"Nothing to track in {folder}: has the morning scan run?")
         return
     symbols = sorted({i[1] for i in items})
+    of = sectors.industry()
+    mood = (of, *sectors.momentum(of))
+    watched = sorted(set(symbols) | set(of))       # sector peers, for today's sector move
     if a.replay:
         now = pd.Timestamp(f"{day} 15:00", tz="Asia/Kolkata")
-        rows = publish(folder, items, candles(symbols), {}, day, now, None, True)
+        rows = publish(folder, items, candles(symbols), {}, day, now, None, True, mood)
         print(pd.DataFrame(rows).groupby(["tab", "Status"]).size().to_string())
         return
     frames, fetched = {}, 0.0
@@ -185,8 +212,8 @@ def main():
             frames.update(candles(symbols))
             fetched = started
         now = pd.Timestamp(ist_now(), tz="Asia/Kolkata")
-        prices = quotes(symbols, day) if now.strftime("%H:%M") >= "09:15" else {}
-        publish(folder, items, frames, prices, day, now, nifty_change(), False)
+        prices = quotes(watched, day) if now.strftime("%H:%M") >= "09:15" else {}
+        publish(folder, items, frames, prices, day, now, nifty_change(), False, mood)
         time.sleep(max(5, 60 - (time.time() - started)))
 
 
